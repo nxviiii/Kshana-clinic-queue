@@ -1,0 +1,258 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Shared primitives
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidDoctorId(doctorId) {
+      return doctorId is string && doctorId in ['dr-rao', 'dr-khan'];
+    }
+
+    function isNullablePositiveInt(val) {
+      return val == null || (val is int && val > 0);
+    }
+
+    // Ticket validation blueprint (matches firebase-blueprint.json; no ETA stored)
+    function isValidTicket(data) {
+      return data.keys().hasAll([
+        'id',
+        'token',
+        'doctorId',
+        'name',
+        'phone',
+        'priority',
+        'status',
+        'queueAt',
+        'calledAt',
+        'startedAt',
+        'endedAt',
+        'rejoinCount'
+      ]) &&
+      data.keys().hasOnly([
+        'id',
+        'token',
+        'doctorId',
+        'name',
+        'phone',
+        'priority',
+        'status',
+        'queueAt',
+        'calledAt',
+        'startedAt',
+        'endedAt',
+        'rejoinCount'
+      ]) &&
+      isValidId(data.id) &&
+      data.token is string &&
+      data.token.size() >= 5 &&
+      data.token.size() <= 16 &&
+      data.token.matches('^[A-Z]-[0-9]{3,}$') &&
+      isValidDoctorId(data.doctorId) &&
+      data.name is string &&
+      data.name.size() >= 1 &&
+      data.name.size() <= 120 &&
+      data.phone is string &&
+      data.phone.size() >= 7 &&
+      data.phone.size() <= 30 &&
+      data.priority in ['EMERGENCY', 'URGENT', 'NORMAL'] &&
+      data.status in ['waiting', 'called', 'in_consult', 'done', 'no_show', 'cancelled'] &&
+      data.queueAt is int &&
+      data.queueAt > 0 &&
+      isNullablePositiveInt(data.calledAt) &&
+      isNullablePositiveInt(data.startedAt) &&
+      isNullablePositiveInt(data.endedAt) &&
+      data.rejoinCount is int &&
+      data.rejoinCount >= 0 &&
+      data.rejoinCount <= 1;
+    }
+
+    // Allow initial seed tickets created exclusively by Reset demo data
+    function isDemoSeedTicket(ticketId, data) {
+      return ticketId.matches('^t-(rao|khan)-[0-9]+$') && data.rejoinCount == 0;
+    }
+
+    // Normal new check-in or walk-in ticket creation
+    function isNewWaitingTicket(data) {
+      return data.status == 'waiting' &&
+        data.calledAt == null &&
+        data.startedAt == null &&
+        data.endedAt == null &&
+        data.rejoinCount == 0;
+    }
+
+    // Ticket updates are strictly limited to immutable identity + action-specific fields
+    function immutableTicketFieldsUnchanged() {
+      return incoming().id == existing().id &&
+        incoming().token == existing().token &&
+        incoming().doctorId == existing().doctorId &&
+        incoming().name == existing().name &&
+        incoming().phone == existing().phone;
+    }
+
+    function isSetPriorityAction() {
+      return existing().status == 'waiting' &&
+        incoming().status == 'waiting' &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['priority']);
+    }
+
+    function isCallNextAction() {
+      return existing().status == 'waiting' &&
+        incoming().status == 'called' &&
+        incoming().calledAt is int &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'calledAt']);
+    }
+
+    function isStartConsultAction() {
+      return existing().status == 'called' &&
+        incoming().status == 'in_consult' &&
+        incoming().startedAt is int &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'startedAt']);
+    }
+
+    function isFinishConsultAction() {
+      return existing().status == 'in_consult' &&
+        incoming().status == 'done' &&
+        incoming().endedAt is int &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'endedAt']);
+    }
+
+    function isMarkNoShowAction() {
+      return existing().status == 'called' &&
+        incoming().status == 'no_show' &&
+        incoming().endedAt is int &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'endedAt']);
+    }
+
+    function isRejoinAction() {
+      return existing().status == 'no_show' &&
+        existing().rejoinCount == 0 &&
+        incoming().status == 'waiting' &&
+        incoming().rejoinCount == 1 &&
+        incoming().calledAt == null &&
+        incoming().startedAt == null &&
+        incoming().endedAt == null &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'status',
+          'queueAt',
+          'calledAt',
+          'startedAt',
+          'endedAt',
+          'rejoinCount'
+        ]);
+    }
+
+    // Counter validation blueprint
+    function isValidCounter(data, doctorId) {
+      return data.keys().hasAll(['doctorId', 'value']) &&
+        data.keys().hasOnly(['doctorId', 'value']) &&
+        isValidDoctorId(doctorId) &&
+        data.doctorId == doctorId &&
+        data.value is int &&
+        data.value >= 0 &&
+        data.value <= 999999;
+    }
+
+    // Anonymous queue event validation blueprint (no patient PII)
+    function isValidQueueEvent(data) {
+      return data.keys().hasAll(['id', 'doctorId', 'ticketId', 'type', 'reason', 'at']) &&
+        data.keys().hasOnly(['id', 'doctorId', 'ticketId', 'type', 'reason', 'at']) &&
+        isValidId(data.id) &&
+        (data.doctorId == null || isValidDoctorId(data.doctorId)) &&
+        (data.ticketId == null || isValidId(data.ticketId)) &&
+        data.type in [
+          'ticket_added',
+          'priority_changed',
+          'called',
+          'consult_started',
+          'consult_finished',
+          'no_show',
+          'auto_no_show',
+          'rejoined',
+          'reset'
+        ] &&
+        data.reason is string &&
+        data.reason.size() >= 1 &&
+        data.reason.size() <= 200 &&
+        data.at is int &&
+        data.at > 0;
+    }
+
+    // Tickets collection: readable by anyone signed in; action-scoped writes only
+    match /tickets/{ticketId} {
+      allow get: if isSignedIn() && isValidId(ticketId);
+      allow list: if isSignedIn() && isValidDoctorId(existing().doctorId);
+
+      allow create: if isSignedIn() &&
+        isValidId(ticketId) &&
+        isValidTicket(incoming()) &&
+        incoming().id == ticketId &&
+        (isNewWaitingTicket(incoming()) || isDemoSeedTicket(ticketId, incoming()));
+
+      allow update: if isSignedIn() &&
+        isValidId(ticketId) &&
+        isValidTicket(incoming()) &&
+        immutableTicketFieldsUnchanged() &&
+        (
+          isSetPriorityAction() ||
+          isCallNextAction() ||
+          isStartConsultAction() ||
+          isFinishConsultAction() ||
+          isMarkNoShowAction() ||
+          isRejoinAction()
+        );
+
+      // Needed for Reset demo data
+      allow delete: if isSignedIn() && isValidId(ticketId);
+    }
+
+    // Per-doctor token counters incremented atomically inside a transaction
+    match /counters/{doctorId} {
+      allow get: if isSignedIn() && isValidId(doctorId) && isValidDoctorId(doctorId);
+      allow list: if isSignedIn() && isValidDoctorId(existing().doctorId);
+
+      allow create: if isSignedIn() &&
+        isValidId(doctorId) &&
+        isValidCounter(incoming(), doctorId);
+
+      allow update: if isSignedIn() &&
+        isValidId(doctorId) &&
+        isValidCounter(incoming(), doctorId) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['value']) &&
+        (incoming().value == existing().value + 1 || incoming().value <= 10);
+
+      allow delete: if false;
+    }
+
+    // Anonymous latest queue change event for ETA-change toast reasons
+    match /queueMeta/{docId} {
+      allow get: if isSignedIn() && docId == 'lastEvent';
+      allow list: if false;
+
+      allow create, update: if isSignedIn() &&
+        docId == 'lastEvent' &&
+        isValidQueueEvent(incoming());
+
+      allow delete: if false;
+    }
+  }
+}

@@ -1,0 +1,165 @@
+{
+  "entities": {
+    "Ticket": {
+      "title": "Ticket",
+      "description": "A clinic queue ticket belonging to a doctor's queue. ETAs are never stored and are computed on the client.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Document ID matching the ticket ID."
+        },
+        "token": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 16,
+          "pattern": "^[A-Z]-[0-9]{3,}$",
+          "description": "Doctor-scoped display token such as A-001."
+        },
+        "doctorId": {
+          "type": "string",
+          "enum": ["dr-rao", "dr-khan"],
+          "description": "ID of the assigned doctor."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Patient full name."
+        },
+        "phone": {
+          "type": "string",
+          "minLength": 7,
+          "maxLength": 30,
+          "description": "Patient contact phone number."
+        },
+        "priority": {
+          "type": "string",
+          "enum": ["EMERGENCY", "URGENT", "NORMAL"],
+          "description": "Queue priority tier."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["waiting", "called", "in_consult", "done", "no_show", "cancelled"],
+          "description": "Current lifecycle state of the ticket."
+        },
+        "queueAt": {
+          "type": "integer",
+          "description": "Epoch millisecond timestamp when the ticket entered the waiting queue."
+        },
+        "calledAt": {
+          "type": ["integer", "null"],
+          "description": "Epoch millisecond timestamp when the patient was called."
+        },
+        "startedAt": {
+          "type": ["integer", "null"],
+          "description": "Epoch millisecond timestamp when the consultation started."
+        },
+        "endedAt": {
+          "type": ["integer", "null"],
+          "description": "Epoch millisecond timestamp when the ticket reached done, no_show, or cancelled."
+        },
+        "rejoinCount": {
+          "type": "integer",
+          "description": "Number of times this ticket rejoined after no-show (0 or 1)."
+        }
+      },
+      "required": [
+        "id",
+        "token",
+        "doctorId",
+        "name",
+        "phone",
+        "priority",
+        "status",
+        "queueAt",
+        "calledAt",
+        "startedAt",
+        "endedAt",
+        "rejoinCount"
+      ]
+    },
+    "Counter": {
+      "title": "Counter",
+      "description": "Per-doctor sequential token counter incremented inside a Firestore transaction.",
+      "type": "object",
+      "properties": {
+        "doctorId": {
+          "type": "string",
+          "enum": ["dr-rao", "dr-khan"],
+          "description": "ID of the doctor owning this counter."
+        },
+        "value": {
+          "type": "integer",
+          "description": "Latest issued token sequence number."
+        }
+      },
+      "required": ["doctorId", "value"]
+    },
+    "QueueEvent": {
+      "title": "QueueEvent",
+      "description": "Anonymous latest queue change event used to display ETA-change reasons without exposing patient names.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Event identifier."
+        },
+        "doctorId": {
+          "type": ["string", "null"],
+          "description": "Affected doctor ID, or null on reset."
+        },
+        "ticketId": {
+          "type": ["string", "null"],
+          "description": "Affected ticket ID, or null on reset."
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "ticket_added",
+            "priority_changed",
+            "called",
+            "consult_started",
+            "consult_finished",
+            "no_show",
+            "auto_no_show",
+            "rejoined",
+            "reset"
+          ],
+          "description": "Type of queue transition."
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "description": "Human-readable anonymous reason for the queue change."
+        },
+        "at": {
+          "type": "integer",
+          "description": "Epoch millisecond timestamp of the event."
+        }
+      },
+      "required": ["id", "doctorId", "ticketId", "type", "reason", "at"]
+    }
+  },
+  "firestore": {
+    "/tickets/{ticketId}": {
+      "schema": { "$ref": "#/entities/Ticket" },
+      "description": "Queue tickets across doctors, queried with doctorId filter."
+    },
+    "/counters/{doctorId}": {
+      "schema": { "$ref": "#/entities/Counter" },
+      "description": "Per-doctor transactional token sequence counters."
+    },
+    "/queueMeta/{docId}": {
+      "schema": { "$ref": "#/entities/QueueEvent" },
+      "description": "Anonymous lastEvent document (docId: lastEvent) for ETA change toast reasons."
+    }
+  }
+}
